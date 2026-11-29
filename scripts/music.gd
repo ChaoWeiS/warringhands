@@ -30,7 +30,12 @@ var _fetching := false
 var _retry_at := -1.0
 
 
+## Kept so the browser's "tab hidden / shown" callback stays alive.
+var _on_visibility: JavaScriptObject
+
+
 func _ready() -> void:
+	_watch_tab()
 	for i in 2:
 		var p := AudioStreamPlayer.new()
 		p.bus = Settings.music_bus()
@@ -131,3 +136,30 @@ func play(track: String) -> void:
 	if old.playing:
 		tween.tween_property(old, "volume_db", -80.0, FADE)
 		tween.chain().tween_callback(old.stop)
+
+
+## On the web: everything goes quiet while the tab is hidden (another tab,
+## or the browser minimized) and comes back when it's shown again. (The
+## browser keeps playing the game's sound by itself, even while the game
+## is paused in the background.)
+func _watch_tab() -> void:
+	if not OS.has_feature("web") or not Engine.has_singleton("JavaScriptBridge"):
+		return
+	_on_visibility = JavaScriptBridge.create_callback(_tab_changed)
+	var doc: JavaScriptObject = JavaScriptBridge.get_interface("document")
+	if doc != null:
+		doc.addEventListener("visibilitychange", _on_visibility)
+	_tab_changed([])
+
+
+func _tab_changed(_args: Array) -> void:
+	# (The browser's true / false arrive as 1 / 0.)
+	set_hidden(JavaScriptBridge.eval("document.hidden ? 1 : 0", true) == 1)
+
+
+## Silences all sound (the Master bus) while hidden. Separate from the
+## Settings volumes, which are on the Music and SFX buses.
+static func set_hidden(hidden: bool) -> void:
+	if AudioServer.is_bus_mute(0) != hidden:
+		AudioServer.set_bus_mute(0, hidden)
+		print("Sound: ", "off (tab hidden)" if hidden else "on")

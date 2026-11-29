@@ -135,6 +135,13 @@ func _run() -> void:
 			music_bus == 1 and sfx_bus == 2 and AudioServer.get_bus_send(1) == &"Master"
 			and AudioServer.get_bus_send(2) == &"Master" and AudioServer.bus_count == 3)
 	check("voices play on the effects bus", sounds._voices[0].bus == &"SFX")
+	var Music = load("res://scripts/music.gd")
+	Music.set_hidden(true)
+	check("a hidden browser tab silences everything", AudioServer.is_bus_mute(0))
+	check("...without touching the music and effects settings", not AudioServer.is_bus_mute(music_bus)
+			and is_equal_approx(Settings.get_volume("music"), 0.25))
+	Music.set_hidden(false)
+	check("...and sound comes back when the tab is shown", not AudioServer.is_bus_mute(0))
 	var panel: Control = Settings.new()
 	root.add_child(panel)
 	await frames(1)

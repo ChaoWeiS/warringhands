@@ -71,6 +71,20 @@ func _run() -> void:
 	print("  %d hands: %.1f ms a tick" % [sim.units.size(), ms])
 	check("a 300-hand battle takes well under a tick's 50 ms", ms < 40.0)
 
+	# A slow moment (a frame that took a whole second) doesn't snowball:
+	# one frame runs a few ticks, then it doesn't keep owing the rest.
+	var before: int = sim.tick
+	sim._process(1.0)
+	var ran: int = sim.tick - before
+	check("after a 1 s hiccup, one frame runs at most %d ticks (ran %d)" % [sim.MAX_TICKS_PER_FRAME, ran],
+			ran >= 1 and ran <= sim.MAX_TICKS_PER_FRAME)
+	before = sim.tick
+	for i in 10:
+		sim._process(1.0 / 60.0)
+	ran = sim.tick - before
+	check("...and the next frames are back to normal, not still catching up (%d ticks in 10 frames)" % ran,
+			ran <= sim.MAX_TICK_DEBT + 4)
+
 	# The same fight twice from the same start ends the same.
 	var start_id: int = sim._next_id
 	var start_tick: int = sim.tick

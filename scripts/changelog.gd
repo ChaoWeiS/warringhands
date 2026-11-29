@@ -6,6 +6,15 @@ extends RefCounted
 
 const ENTRIES := [
 	{
+		"id": "2026-11-29-smoother",
+		"date": "29 Nov 2026",
+		"title": "No more lag that sticks",
+		"items": [
+			"Fixed lag that could build on itself: after a slow moment the game tried to catch up on every step it had missed, which made it slower still, until something like zooming in let it recover. Now it catches up a little and moves on.",
+			"The music and sounds go quiet when you switch to another tab or minimise the browser, and come back when you return.",
+		],
+	},
+	{
 		"id": "2026-11-27-pc",
 		"date": "27 Nov 2026",
 		"title": "Playing on a computer",

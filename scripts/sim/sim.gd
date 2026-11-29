@@ -61,6 +61,12 @@ const SPACING := 1000
 ## than two radii are pushed apart every tick.
 const RADIUS := 320
 ## Overlap passes per tick (more = firmer, a little slower).
+## At most this many ticks in one frame, and stop early once ticks have
+## taken TICK_BUDGET_USEC (so there's time left to draw).
+const MAX_TICKS_PER_FRAME := 4
+const TICK_BUDGET_USEC := 30000
+## The most ticks the game may fall behind by; beyond that it slows down.
+const MAX_TICK_DEBT := 3
 const PUSH_PASSES := 8
 ## From this many hands on, fewer push passes per tick (down to MIN_PUSH_PASSES).
 const CROWD := 110
@@ -214,7 +220,8 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_accum += delta
 	var steps := 0
-	while _accum >= TICK_TIME and steps < 5:
+	var started: int = Time.get_ticks_usec()
+	while _accum >= TICK_TIME and steps < MAX_TICKS_PER_FRAME:
 		if online and not _online_ready():
 			stalled = true
 			_accum = minf(_accum, TICK_TIME)
@@ -223,6 +230,13 @@ func _process(delta: float) -> void:
 		_accum -= TICK_TIME
 		_step()
 		steps += 1
+		if Time.get_ticks_usec() - started > TICK_BUDGET_USEC:
+			break  # leave time to draw the frame; catch up next frame
+	# Never owe more than a few ticks. Owing more made a slow moment spiral:
+	# every frame ran the most ticks it could, so frames got slower and the
+	# debt grew, and the game stayed laggy until something (like zooming in,
+	# which draws less) let it catch up. Now it just runs a little slower.
+	_accum = minf(_accum, TICK_TIME * MAX_TICK_DEBT)
 
 
 ## Starts lockstep play as `team` (0 or 1). From now on our orders are sent
