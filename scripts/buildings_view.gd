@@ -13,7 +13,7 @@ signal finished(building_id: int)
 
 const UI := preload("res://scripts/ui_style.gd")
 const GroundShadow := preload("res://scripts/ground_shadow.gd")
-const TEAM_COLORS := [Color("#e8475f"), Color("#2f7fe0")]  # strong red and blue, easy to tell apart
+const TEAM_COLORS := preload("res://scripts/ui_style.gd").PLAYER_COLORS  # one per player
 const TRIM := Color("#e2cfae")
 const STONE := Color("#c9c3d6")
 const HP_BAR_BG := Color(0.25, 0.22, 0.33, 0.85)
@@ -28,8 +28,21 @@ const ART := {
 	"mill": preload("res://assets/env/mill.png"),
 	"forge": preload("res://assets/env/forge.png"),
 }
-## The red team's town hall: flag, banners and windows red instead of blue.
+## Town halls in each player's colour (flag, banners and windows); blue is
+## hq.png itself. (Made by tools/prep_env_art.py.)
 const HQ_RED := preload("res://assets/env/hq_red.png")
+const HQ_BY_PLAYER := [HQ_RED, null, preload("res://assets/env/hq_green.png"),
+		preload("res://assets/env/hq_orange.png"), preload("res://assets/env/hq_purple.png"),
+		preload("res://assets/env/hq_teal.png")]
+
+
+## The picture for a building of this type and player.
+static func art_for(btype: String, player: int) -> Texture2D:
+	if btype == "hq":
+		var tex: Texture2D = HQ_BY_PLAYER[posmod(player, HQ_BY_PLAYER.size())]
+		if tex != null:
+			return tex
+	return ART[btype]
 ## How far in front of the footprint's centre a picture's bottom edge sits,
 ## as a share of its width.
 const ART_BASE_DEPTH := 0.33
@@ -163,7 +176,7 @@ func show_ghost(btype: String, team: int, at: Vector2, ok: bool) -> void:
 		_ghost = Node3D.new()
 		_ghost_type = btype
 		add_child(_ghost)
-		var tex: Texture2D = HQ_RED if btype == "hq" and team == 0 else ART[btype]
+		var tex: Texture2D = art_for(btype, team)
 		var art := Sprite3D.new()
 		art.texture = tex
 		art.pixel_size = ART_WIDTH[btype] / tex.get_width()
@@ -235,7 +248,7 @@ func _on_added(id: int) -> void:
 		"hq", "quarry", "mill", "forge":
 			# Painted art, standing up and facing the camera, on a patch of
 			# the team's colour.
-			var tex: Texture2D = HQ_RED if b.btype == "hq" and b.team == 0 else ART[b.btype]
+			var tex: Texture2D = art_for(b.btype, b.team)
 			art = Sprite3D.new()
 			art.texture = tex
 			art.pixel_size = ART_WIDTH[b.btype] / tex.get_width()

@@ -40,7 +40,7 @@ const IMPACT_POP := 1.18
 const LOOPS := {"idle": true, "move": true, "attack": false, "defend": true, "death": false}
 
 ## Team colours, used for the base under each unit.
-const TEAM_COLORS := [Color("#e8475f"), Color("#2f7fe0")]  # strong red and blue, easy to tell apart
+const TEAM_COLORS := preload("res://scripts/ui_style.gd").PLAYER_COLORS  # one per player
 const RING_COLOR := Color("#ffffff")
 const MARKER_COLOR := Color("#fff3b0")
 const ATTACK_MARKER_COLOR := Color("#ff7a7a")

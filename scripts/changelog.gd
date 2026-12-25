@@ -6,6 +6,18 @@ extends RefCounted
 
 const ENTRIES := [
 	{
+		"id": "2026-12-25-rooms",
+		"date": "25 Dec 2026",
+		"title": "Rooms for up to 6 players",
+		"items": [
+			"Create Online Game now opens a room: share the code, and up to 6 friends can join.",
+			"Everyone gets their own colour (red, blue, green, orange, purple, teal), on their hands, buildings and the minimap.",
+			"Pick a team number: players with the same number are allies, who never fight each other and win together. The host taps Start.",
+			"New map, Big Island: built for the number of players, with the same corner for everyone and resources spread evenly. Games of 3 or more are played on it, and it's in the map list for 2 players too.",
+			"Lose your last HQ (or give up) and you're out; the rest play on, and you can keep watching. If someone leaves mid-game, the others carry on without them.",
+		],
+	},
+	{
 		"id": "2026-11-29-smoother",
 		"date": "29 Nov 2026",
 		"title": "No more lag that sticks",

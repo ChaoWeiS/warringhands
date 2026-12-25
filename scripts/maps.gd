@@ -18,7 +18,7 @@ extends RefCounted
 ##   stones / woods / metals: resource spots (offsets);
 ##   hq:       team 0's HQ (team 1's is mirrored); army: where its hands start.
 
-const ORDER := ["island", "pass", "woods"]
+const ORDER := ["island", "pass", "woods", "big"]
 
 const MAPS := {
 	"island": {
@@ -90,7 +90,53 @@ const TRAINING := {
 }
 
 
-static func get_map(id: String) -> Dictionary:
+## Most players in one game (one colour each).
+const MAX_PLAYERS := 6
+
+
+## `players` only matters for "big", which is built for that many.
+static func get_map(id: String, players: int = 2) -> Dictionary:
 	if id == "training":
 		return TRAINING
+	if id == "big":
+		return big(players)
 	return MAPS.get(id, MAPS.island)
+
+
+## Big Island, for 2 to 6 players: one slice of the island per player,
+## turned round the centre for each (so everyone gets the same ground). In
+## each slice: the player's HQ with stone, wood and metal close by, a small
+## wood and a lake; between neighbours, a hill and a shared stone pile and
+## metal; nearer the middle, more wood and stone to fight over; a lake in
+## the centre. It grows with the number of players.
+static func big(players: int) -> Dictionary:
+	var n: int = clampi(players, 2, MAX_PLAYERS)
+	var slice: float = TAU / n
+	var r: float = 260.0 + 75.0 * n
+	var home: float = PI  # player 1 sits on the left (-x), like the other maps
+	var at := func(dist: float, turn: float) -> Vector2:
+		return Vector2.from_angle(home + turn * slice) * dist * r
+	var hq: Vector2 = at.call(0.62, 0.0)
+	var army: Vector2 = at.call(0.48, 0.0)
+	var between: float = 0.5  # where two slices meet
+	var hill: Vector2 = at.call(0.70, between)
+	var to_centre: float = rad_to_deg((-hill).angle())
+	var hill_size: float = 22.0 + 3.0 * n
+	return {
+		"name": "Big Island",
+		"blurb": "Built for every player in the room: the same corner each, with resources spread evenly.",
+		"symmetry": n,
+		"size": ceilf(r * 2.0 + 260.0),
+		"radius": r,
+		"coast": [[n, 0.07, 0.4], [2 * n, 0.04, 1.9], [3 * n, 0.02, 3.3]],
+		"lakes": [[Vector2.ZERO, r * 0.10, r * 0.10, 0.0],
+				[at.call(0.30, -0.22), 24.0, 16.0, home - 0.22 * slice]],
+		"forests": [[at.call(0.80, 0.24), 22.0 + 2.0 * n, 51], [at.call(0.40, 0.30), 16.0, 52]],
+		"plateaus": [[hill, hill_size, hill_size * 0.7, home + between * slice,
+				[{"at": to_centre, "span": 80.0}]]],
+		"stones": [at.call(0.78, -0.20), at.call(0.90, between), at.call(0.30, 0.18)],
+		"woods": [at.call(0.80, 0.11), at.call(0.42, -0.06)],
+		"metals": [at.call(0.52, -0.12), at.call(0.52, between - 0.06), at.call(0.22, -0.30)],
+		"hq": Vector2i(roundi(hq.x), roundi(hq.y)),
+		"army": Vector2i(roundi(army.x), roundi(army.y)),
+	}

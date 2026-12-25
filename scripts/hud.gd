@@ -61,6 +61,7 @@ var panes_grouping := false
 var build_menu: VBoxContainer
 var building_panel: PanelContainer
 var game_over_screen: Control
+var watch_button: Button
 var _over_banner: TextureRect
 var rematch_button: Button
 var quit_button: Button
@@ -288,7 +289,10 @@ func show_buildings(ids: Array) -> void:
 
 
 func show_game_over(winner: int) -> void:
-	var won: bool = winner == team
+	var won: bool = sim.has_won(team) if sim != null and sim.has_method("has_won") else winner == team
+	if watch_button != null:
+		watch_button.visible = false
+	rematch_button.visible = true
 	show_message("Victory!" if won else "Defeat")
 	# The painted sign instead of the words, popping in.
 	var sign: Texture2D = VICTORY if won else DEFEAT
@@ -305,6 +309,15 @@ func show_game_over(winner: int) -> void:
 	var tween := create_tween().set_parallel(true)
 	tween.tween_property(_over_banner, "scale", Vector2.ONE, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tween.tween_property(_over_banner, "modulate:a", 1.0, 0.2)
+
+
+## Out of a game that goes on (three or more players): say so, and offer
+## to keep watching or leave.
+func show_out() -> void:
+	show_message("You're out!")
+	rematch_button.visible = false
+	watch_button.visible = true
+	rematch_note.text = "The others play on. Keep watching, or leave."
 
 
 ## The end screen with any message (e.g. "Your opponent left").
@@ -733,6 +746,15 @@ func _build_game_over() -> void:
 	quit_button.custom_minimum_size.x = 320 * UI.ui_scale()
 	quit_button.pressed.connect(func(): quit_pressed.emit())
 	row.add_child(quit_button)
+	# Out while the others play on: back to watching the island.
+	watch_button = UI.button(Color("#e7e1f5"), Color("#d6cdef"), 34)
+	watch_button.text = "Keep watching"
+	watch_button.custom_minimum_size.x = 320 * UI.ui_scale()
+	watch_button.visible = false
+	watch_button.pressed.connect(func():
+		game_over_screen.visible = false
+		toast("Watching. The game goes on without you."))
+	row.add_child(watch_button)
 	box.add_child(row)
 	# Online: "your opponent wants a rematch", "waiting...", "they left".
 	rematch_note = UI.label("", 34)

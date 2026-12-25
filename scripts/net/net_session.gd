@@ -5,9 +5,14 @@ extends Node
 ## the same lockstep simulation (see sim.gd start_online()).
 ##
 ##   var net = NetSession.new(); add_child(net)
-##   net.connect_to(url); net.create_room()   -> created(code), then started(seat)
-##   net.connect_to(url); net.join_room(code) -> started(seat)
-##   net.attach(sim)                          -> orders flow both ways
+##   net.connect_to(url); net.create_room()   -> created(code), lobby_changed()
+##   net.connect_to(url); net.join_room(code) -> lobby_changed()
+##   net.choose_team(2)                       -> everyone sees it (lobby_changed)
+##   net.start_game()   (the host)            -> started(seat) on every device
+##   net.attach(sim)                          -> orders flow every way
+##
+## Up to six players (seat 0 = the host). Each picks a team number: the same
+## number = allies. players / teams say who's in once it starts.
 
 signal connected
 signal created(code: String)
@@ -16,6 +21,10 @@ signal failed(message: String)
 ## The server didn't answer yet (a free server asleep): still trying.
 signal waking
 signal opponent_left
+## The room's player list changed (lobby_players, my_index, is_host()).
+signal lobby_changed
+## Someone left mid-game (games of three or more go on without them).
+signal player_left(seat: int)
 signal desynced
 ## Both players have loaded the game: start the countdown together.
 signal both_ready
@@ -27,6 +36,16 @@ const Config := preload("res://scripts/net/net_config.gd")
 static var _BASE64 := RegEx.create_from_string("^[A-Za-z0-9+/]+={0,2}$")
 
 var seat := -1
+## Once started: how many players and each one's team number (by seat).
+var players := 2
+var teams: Array = [1, 2]
+## In the lobby: [{team}] for each player, and which one is us.
+var lobby_players: Array = []
+var my_index := -1
+## Seats that left during the game.
+var gone_seats: Dictionary = {}
+var _ready_seats: Dictionary = {}
+var _rematch_seats: Dictionary = {}
 ## The map: the host's pick, sent to the guest right after the start.
 var map := ""
 var _awaiting_setup := false
@@ -95,7 +114,30 @@ func _open_socket() -> void:
 
 
 func create_room() -> void:
-	_send({"t": "create"})
+	_send({"t": "create", "lobby": true})
+
+
+## In the lobby: our team number (1-6).
+func choose_team(team: int) -> void:
+	_send({"t": "team", "team": team})
+
+
+func is_host() -> bool:
+	return my_index == 0
+
+
+## The host: everyone in, start (the map goes along).
+func start_game() -> void:
+	_send({"t": "go", "map": map})
+
+
+## Players still playing (not gone), by seat.
+func live_seats() -> Array:
+	var out: Array = []
+	for s in players:
+		if not gone_seats.has(s):
+			out.append(s)
+	return out
 
 
 func join_room(room_code: String) -> void:
@@ -157,12 +199,24 @@ func _host_ready() -> void:
 
 
 func is_both_ready() -> bool:
-	return _i_am_ready and _they_are_ready
+	return _i_am_ready and _everyone(_ready_seats)
+
+
+## Every other player still here is in `seats`.
+func _everyone(seats: Dictionary) -> bool:
+	for s in live_seats():
+		if s != seat and not seats.has(s):
+			return false
+	return true
 
 
 func _check_ready() -> void:
-	if _i_am_ready and _they_are_ready:
+	if _i_am_ready and _everyone(_ready_seats) and not _all_ready_said:
+		_all_ready_said = true
 		both_ready.emit()
+
+
+var _all_ready_said := false
 
 
 func request_rematch() -> void:
@@ -174,8 +228,12 @@ func request_rematch() -> void:
 
 
 func _check_rematch() -> void:
-	if _we_want_rematch and _they_want_rematch:
+	if _we_want_rematch and _everyone(_rematch_seats) and not _rematch_said:
+		_rematch_said = true
 		rematch_agreed.emit()
+
+
+var _rematch_said := false
 
 
 ## Ready for the next match on the same connection (same seats).
@@ -185,12 +243,16 @@ func reset_for_rematch() -> void:
 	_early.clear()
 	_i_am_ready = false
 	_they_are_ready = false
+	_ready_seats.clear()
+	_rematch_seats.clear()
+	_all_ready_said = false
+	_rematch_said = false
 	_ping_sent = 0
 	_rtts.clear()
 	_we_want_rematch = false
 	_they_want_rematch = false
 	# Drop the old game's hookups (it's about to go).
-	for sig in ["both_ready", "rematch_requested", "rematch_agreed", "opponent_left", "desynced"]:
+	for sig in ["both_ready", "rematch_requested", "rematch_agreed", "opponent_left", "desynced", "player_left"]:
 		for c in get_signal_connection_list(sig):
 			disconnect(sig, c.callable)
 
@@ -225,6 +287,8 @@ func _process(_delta: float) -> void:
 		if seat >= 0:
 			_gone = true
 			opponent_left.emit()  # we lost the connection mid-game
+		elif my_index >= 0:
+			failed.emit("Lost the connection to the game server")
 		elif not _ever_open and Time.get_ticks_msec() < _give_up_at:
 			# Not answering yet: probably waking up. Try again shortly.
 			if not _said_waking:
@@ -250,9 +314,32 @@ func _handle(text: String) -> void:
 		"created":
 			code = str(msg.get("code", ""))
 			created.emit(code)
+			# The room with just us (the server sends the real list next; an
+			# older server doesn't, and starts as soon as one friend joins).
+			if lobby_players.is_empty():
+				my_index = 0
+				lobby_players = [{"team": 1}]
+				lobby_changed.emit()
+		"lobby":
+			code = str(msg.get("code", code))
+			my_index = int(msg.get("you", -1))
+			lobby_players = []
+			for p in msg.get("players", []):
+				if p is Dictionary:
+					lobby_players.append({"team": int(p.get("team", 1))})
+			lobby_changed.emit()
 		"start":
 			seat = int(msg.get("seat", 0))
 			code = str(msg.get("code", code))
+			if msg.has("teams"):
+				# A lobby room: everything comes with the start.
+				teams = []
+				for t in msg.teams:
+					teams.append(int(t))
+				players = teams.size()
+				map = str(msg.get("map", map))
+				started.emit(seat)
+				return
 			if seat == 0:
 				# We made the game: tell the other player which map.
 				_send({"t": "setup", "map": map})
@@ -267,10 +354,25 @@ func _handle(text: String) -> void:
 		"error":
 			failed.emit(str(msg.get("msg", "Something went wrong")))
 		"left":
+			if msg.has("seat") and players > 2:
+				var who: int = int(msg.seat)
+				gone_seats[who] = true
+				if sim == null:
+					_early.append(msg)
+				else:
+					_handle_game(msg)
+				player_left.emit(who)
+				_check_ready()
+				_check_rematch()
+				if live_seats().size() <= 1:
+					_gone = true
+					opponent_left.emit()
+				return
 			_gone = true
 			opponent_left.emit()
 		"rematch":
-			if int(msg.get("g", -1)) == game_no and not _they_want_rematch:
+			if int(msg.get("g", -1)) == game_no and not _rematch_seats.has(_from(msg)):
+				_rematch_seats[_from(msg)] = true
 				_they_want_rematch = true
 				rematch_requested.emit()
 				_check_rematch()
@@ -279,10 +381,12 @@ func _handle(text: String) -> void:
 		"pong":
 			if seat == 0 and not _i_am_ready:
 				_rtts.append(Time.get_ticks_msec() - int(msg.get("at", 0)))
-				if _ping_sent < PINGS:
-					_ping()
-				else:
-					_host_ready()
+				# Every other player answers each ping: the next once all have.
+				if _rtts.size() >= _ping_sent * maxi(1, live_seats().size() - 1):
+					if _ping_sent < PINGS:
+						_ping()
+					else:
+						_host_ready()
 		"ready":
 			if int(msg.get("g", 0)) != game_no:
 				return
@@ -290,9 +394,10 @@ func _handle(text: String) -> void:
 				net_delay = int(msg.delay)  # the host's measure
 				if sim != null:
 					sim.set_net_delay(net_delay)
+			_ready_seats[_from(msg)] = true
 			if not _they_are_ready:
 				_they_are_ready = true
-				_check_ready()
+			_check_ready()
 		"turn", "hash":
 			if int(msg.get("g", 0)) != game_no:
 				return  # from the last match
@@ -302,7 +407,17 @@ func _handle(text: String) -> void:
 				_handle_game(msg)
 
 
+## Which seat a message came from (the server adds it; with two players,
+## it can only be the other one).
+func _from(msg: Dictionary) -> int:
+	return int(msg.get("seat", 1 - seat if players <= 2 else -1))
+
+
 func _handle_game(msg: Dictionary) -> void:
+	if msg.t == "left":
+		var who: int = int(msg.get("seat", -1))
+		sim.seat_left(who, sim.last_turn_from(who))
+		return
 	if msg.t == "turn":
 		sim.receive_turn(int(msg.get("tick", -1)), int(msg.get("seat", -1)),
 				decode_commands(str(msg.get("c", ""))))

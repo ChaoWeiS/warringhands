@@ -2,11 +2,14 @@ extends SceneTree
 ## Every map is playable: both HQs on open ground with room to build, the
 ## armies start on land, the HQs can reach each other on foot, and every
 ## resource spot can be reached from home. (Mirrored: fair by construction.)
+## Big Island is checked for every room size (2 to 6 players): every HQ
+## and army, and each player gets the same resources near home.
 ## Run: godot --headless -s res://tests/test_maps.gd
 
 const Field := preload("res://scripts/field.gd")
 const SimScript := preload("res://scripts/sim/sim.gd")
 const Maps := preload("res://scripts/maps.gd")
+const MatchSetup := preload("res://scripts/match_setup.gd")
 
 var failures := 0
 
@@ -26,17 +29,44 @@ func _run() -> void:
 	await process_frame
 	var dump := {}
 	check("there are at least 3 maps", Maps.ORDER.size() >= 3)
+	var configs: Array = []
 	for id in Maps.ORDER:
+		if id != "big":
+			configs.append([id, 2])
+	for n in range(2, Maps.MAX_PLAYERS + 1):
+		configs.append(["big", n])
+	for config in configs:
+		var id: String = config[0]
+		var players: int = config[1]
+		MatchSetup.players = players
 		var field: Node3D = Field.new()
 		field.map_id = id
 		field.build()
 		var sim: Node = SimScript.new()
 		sim.field = field
+		var sides: Array = []
+		for p in players:
+			sides.append(p)
+		sim.setup_players(players, sides)
 		sim._spawn_armies()
 		sim._spawn_bases()
-		var name: String = Maps.MAPS[id].name
+		var name: String = Maps.get_map(id, players).name + (" (%d players)" % players if id == "big" else "")
 		var grid = sim.nav()
-		var hqs: Array = [sim.hq_of(0), sim.hq_of(1)]
+		var hqs: Array = []
+		for p in players:
+			hqs.append(sim.hq_of(p))
+		check("%s: an HQ for every player" % name, hqs.all(func(h): return not h.is_empty()))
+		# Fair: each player has the same resources near home (same counts
+		# of each within reach of their HQ).
+		var near_counts: Array = []
+		for hq in hqs:
+			var counts := [0, 0, 0]
+			for n in sim.nodes:
+				if not n.tree and sim._dist2(n, hq) <= 18000 * 18000:
+					counts[n.res] += 1
+			near_counts.append(counts)
+		check("%s: everyone has the same resources near home %s" % [name, near_counts[0]],
+				near_counts.all(func(c): return c == near_counts[0]) and (id != "big" or near_counts[0].all(func(k): return k >= 1)))
 		# HQs: on open ground.
 		var hq_ok := true
 		for hq in hqs:
@@ -49,20 +79,29 @@ func _run() -> void:
 		for u in sim.units:
 			army_ok = army_ok and grid.is_walkable_cell(grid.cell_of(u.x, u.z))
 		check("%s: every hand starts on open ground (%d)" % [name, sim.units.size()], army_ok and sim.units.size() > 0)
-		# The two HQs can reach each other.
+		# Every HQ can reach every other.
 		var a: Dictionary = hqs[0]
 		var b: Dictionary = hqs[1]
-		var route: Array = grid.find_route(a.x + 1500, a.z, b.x - 1500, b.z)
-		check("%s: there's a way on foot from one HQ to the other" % name, not route.is_empty())
+		var routes_ok := true
+		for i in hqs.size():
+			for j in range(i + 1, hqs.size()):
+				var from: Vector2i = _door(sim, grid, hqs[i])
+				var to: Vector2i = _door(sim, grid, hqs[j])
+				routes_ok = routes_ok and not grid.find_route(from.x, from.y, to.x, to.y).is_empty()
+		check("%s: there's a way on foot between every two HQs" % name, routes_ok)
 		# Every resource spot reachable from the nearest HQ.
 		var unreachable: Array = []
 		for n in sim.nodes:
 			if n.tree:
 				continue
-			var home: Dictionary = a if sim._dist2(n, a) <= sim._dist2(n, b) else b
+			var home: Dictionary = hqs[0]
+			for hq in hqs:
+				if sim._dist2(n, hq) < sim._dist2(n, home):
+					home = hq
 			var near: Vector2i = grid.nearest_walkable(grid.cell_of(n.x, n.z))
 			var centre: Vector2i = grid.cell_centre(near)
-			var path: Array = grid.find_route(home.x + (1500 if home == a else -1500), home.z, centre.x, centre.y)
+			var door: Vector2i = _door(sim, grid, home)
+			var path: Array = grid.find_route(door.x, door.y, centre.x, centre.y)
 			if path.is_empty() or Vector2(centre).distance_to(Vector2(n.x, n.z)) > n.radius + 1200:
 				unreachable.append(n.res)
 		check("%s: every resource spot can be reached (%d spots)" % [name, sim.nodes.filter(func(n): return not n.tree).size()],
@@ -74,7 +113,7 @@ func _run() -> void:
 		check("%s: stone, wood and metal all on the map" % name, has_all)
 		# Room for a factory near each HQ.
 		var room := true
-		for team in 2:
+		for team in players:
 			var hq: Dictionary = hqs[team]
 			var found := false
 			for ring in [26.0, 36.0, 46.0]:
@@ -104,8 +143,12 @@ func _run() -> void:
 					if spot == Vector2.INF and field.is_walkable(q) and is_equal_approx(field.height_at(q), want) \
 							and not field.is_slope_or_edge(q):
 						spot = q
-			var home: Dictionary = a if Vector2(a.x, a.z).distance_to(c * 100) <= Vector2(b.x, b.z).distance_to(c * 100) else b
-			var up: Array = [] if spot == Vector2.INF else grid.find_route(home.x + (1500 if home == a else -1500), home.z, roundi(spot.x * 100), roundi(spot.y * 100))
+			var home: Dictionary = hqs[0]
+			for hq in hqs:
+				if Vector2(hq.x, hq.z).distance_to(c * 100) < Vector2(home.x, home.z).distance_to(c * 100):
+					home = hq
+			var door: Vector2i = _door(sim, grid, home)
+			var up: Array = [] if spot == Vector2.INF else grid.find_route(door.x, door.y, roundi(spot.x * 100), roundi(spot.y * 100))
 			if up.is_empty():
 				print("  no way up: plateau %d (level %d) at %s" % [i, field.plateau_info[i].level, c])
 			tops_ok = tops_ok and not up.is_empty()
@@ -138,7 +181,7 @@ func _run() -> void:
 				var dir := Vector2.from_angle(arc[0])
 				no_ramp = no_ramp and not sim.can_place("quarry", field._edge_point(h.poly, dir) + dir * h.width * 0.5)
 		check("%s: nothing can be built on a hillside" % name, no_ramp)
-		dump[id] = {
+		dump[id + ("" if id != "big" else str(players))] = {
 			"coast": Array(field.coastline).map(func(p): return [p.x, p.y]),
 			"lakes": field.lakes.map(func(poly): return Array(poly).map(func(p): return [p.x, p.y])),
 			"plateaus": field.plateaus.map(func(poly): return Array(poly).map(func(p): return [p.x, p.y])),
@@ -153,5 +196,14 @@ func _run() -> void:
 	if path != "":
 		var f := FileAccess.open(path, FileAccess.WRITE)
 		f.store_string(JSON.stringify(dump))
+	MatchSetup.players = 2
 	print("FAILURES: ", failures)
 	quit(1 if failures > 0 else 0)
+
+
+## Open ground just outside an HQ, on the side facing the island centre.
+func _door(sim: Node, grid, hq: Dictionary) -> Vector2i:
+	var c: Vector2i = sim.centre_point()
+	var dir := Vector2(c.x - hq.x, c.y - hq.z).normalized()
+	var p := Vector2(hq.x, hq.z) + dir * 1600.0
+	return grid.cell_centre(grid.nearest_walkable(grid.cell_of(roundi(p.x), roundi(p.y))))

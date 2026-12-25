@@ -83,6 +83,8 @@ func _ready() -> void:
 	panes = get_node(panes_path)
 	sim = get_node(sim_path)
 	load("res://scripts/camera_rig.gd").terrain = sim.field if sim.field != null else sim.get_node_or_null(sim.field_path)
+	for leaf in get_node(panes_path)._leaves():
+		leaf.camera.fit_to_terrain()
 	view = get_node(view_path)
 	bar = get_node(bar_path)
 	buildings_view = get_node(buildings_path)
@@ -151,6 +153,16 @@ func _ready() -> void:
 			kept.erase(id)
 			_select_buildings(kept))
 	sim.game_over.connect(func(winner): hud.show_game_over(winner))
+	# Three or more players: someone can be out while the rest play on.
+	sim.player_out.connect(func(who: int):
+		if sim.winner >= 0:
+			return
+		if who == player_team:
+			_select([])
+			_select_buildings([])
+			hud.show_out()
+		else:
+			hud.toast("%s is out!" % UI.PLAYER_NAMES[who % UI.PLAYER_NAMES.size()]))
 	# A match picked before the reload (another map) starts right away;
 	# otherwise the start menu (not when a test drives the game).
 	if not MatchSetup.pending.is_empty():
@@ -181,6 +193,17 @@ func _show_start_menu() -> void:
 		_begin("online", session, seat))
 
 
+## Same teams? (Only who's allied with whom matters, not the numbers.)
+static func _same_sides(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		for j in a.size():
+			if (a[i] == a[j]) != (b[i] == b[j]):
+				return false
+	return true
+
+
 ## Starts a match of this kind on the picked map. If the island in the
 ## scene is a different map, the scene reloads with the match waiting
 ## (MatchSetup.pending) and this runs again once it's built.
@@ -197,7 +220,18 @@ func _begin_match(mode_name: String, session_node: Node, seat: int) -> void:
 		MatchSetup.map = Campaign.map_of(MatchSetup.chapter)  # the lessons are written for it
 	elif mode == "online" and session != null and session.map != "":
 		MatchSetup.map = session.map  # the host's pick
-	if MatchSetup.map != MatchSetup.built_map:
+	# Who's playing: online, everyone in the room on their team numbers;
+	# otherwise you and the computer.
+	if mode == "online" and session != null:
+		MatchSetup.players = session.players
+		MatchSetup.sides = session.teams.duplicate()
+		if MatchSetup.players > 2:
+			MatchSetup.map = "big"  # built for this many
+	else:
+		MatchSetup.players = 2
+		MatchSetup.sides = [0, 1]
+	if MatchSetup.map != MatchSetup.built_map or MatchSetup.players != MatchSetup.built_players \
+			or sim.players != MatchSetup.players or not _same_sides(sim.sides, MatchSetup.sides):
 		MatchSetup.pending = {"mode": mode, "seat": seat}
 		MatchSetup.session = session
 		get_tree().reload_current_scene.call_deferred()
@@ -341,14 +375,16 @@ func start_online(session: Node, seat: int) -> void:
 		hud.set_rematch_state("gone")
 		if sim.winner < 0:
 			sim.set_process(false)
-			hud.show_message("Your opponent left"))
+			hud.show_message("Your opponent left" if sim.players <= 2 else "Everyone else left"))
+	session.player_left.connect(func(who: int):
+		hud.toast("%s left the game" % UI.PLAYER_NAMES[who % UI.PLAYER_NAMES.size()]))
 	session.desynced.connect(func():
 		sim.set_process(false)
 		hud.show_message("Games went out of sync"))
 	# Start together: wait until the other player has loaded too, then both
 	# count down at the same moment.
 	sim.set_process(false)
-	var waiting: Label = hud.toast_label("Waiting for your opponent…")
+	var waiting: Label = hud.toast_label("Waiting for your opponent…" if sim.players <= 2 else "Waiting for everyone to load…")
 	session.both_ready.connect(func():
 		if is_instance_valid(waiting):
 			waiting.queue_free()
@@ -700,13 +736,18 @@ func _select_buildings(ids: Array) -> void:
 		_select([])
 
 
+## Yours (own), or an enemy's (not own)? Allies' are neither.
+func _matches(owner: int, own: bool) -> bool:
+	return owner == player_team if own else sim.hostile(owner, player_team)
+
+
 ## Closest unit (yours if `own`, else an enemy) to a pane point, within
 ## TAP_RADIUS pixels, or -1.
 func _unit_at(camera: Camera3D, point: Vector2, own: bool) -> int:
 	var best := -1
 	var best_dist := TAP_RADIUS
 	for u in sim.units:
-		if (u.team == player_team) != own:
+		if not _matches(u.team, own):
 			continue
 		var p: Vector2 = camera.unproject_position(view.world_position(u.id))
 		var d: float = p.distance_to(point)
@@ -722,7 +763,7 @@ func _building_at(camera: Camera3D, point: Vector2, ground: Variant, own: bool) 
 	var best := 0
 	var best_foot := -INF
 	for b in sim.buildings:
-		if (b.team == player_team) != own:
+		if not _matches(b.team, own):
 			continue
 		var rect: Rect2 = buildings_view.screen_rect(camera, b.id)
 		if rect.has_area() and rect.grow(6).has_point(point) and rect.end.y > best_foot:
@@ -733,7 +774,7 @@ func _building_at(camera: Camera3D, point: Vector2, ground: Variant, own: bool) 
 	# Or on its footprint on the ground.
 	var g: Vector2 = Vector2(ground.x, ground.z) * float(sim.SCALE)
 	for b in sim.buildings:
-		if (b.team == player_team) != own:
+		if not _matches(b.team, own):
 			continue
 		if g.distance_to(Vector2(b.x, b.z)) <= b.radius + 150:
 			return b.id

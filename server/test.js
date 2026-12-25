@@ -65,6 +65,59 @@ const sendTo = (ws, m) => ws.send(JSON.stringify(m));
   check("when one leaves, the other is told", (await next(b)).t === "left");
   b.close();
   c.close();
+
+  // Rooms with a lobby: up to six, team numbers, the host starts.
+  const h = await client();
+  sendTo(h, { t: "create", lobby: true });
+  const made = await next(h);
+  const lobby0 = await next(h);
+  check("a lobby room: the code, then the player list (just the host, team 1)",
+    made.t === "created" && lobby0.t === "lobby" && lobby0.players.length === 1 && lobby0.players[0].team === 1 && lobby0.you === 0);
+  const guests = [];
+  for (let i = 0; i < 5; i++) {
+    const g = await client();
+    sendTo(g, { t: "join", code: made.code });
+    guests.push(g);
+    await next(h); // the host sees each join
+    for (const other of guests) await next(other);
+  }
+  const extra = await client();
+  sendTo(extra, { t: "join", code: made.code });
+  check("six fit, a seventh is turned away", (await next(extra)).t === "error");
+  sendTo(guests[0], { t: "go" });
+  check("only the host can start", (await next(guests[0])).t === "error");
+  // Everyone on team 1: can't start.
+  for (const g of guests) sendTo(g, { t: "team", team: 1 });
+  let last;
+  for (let i = 0; i < 5; i++) last = await next(h);
+  for (const g of guests) for (let i = 0; i < 5; i++) await next(g);
+  check("players pick team numbers, and everyone sees them", last.players.every((p) => p.team === 1));
+  sendTo(h, { t: "go" });
+  check("...all on one team can't start", (await next(h)).t === "error");
+  sendTo(guests[4], { t: "team", team: 2 });
+  await next(h);
+  for (const g of guests) await next(g);
+  // A guest leaves before the start: off the list.
+  guests[3].close();
+  const after = await next(h);
+  for (const g of [guests[0], guests[1], guests[2], guests[4]]) await next(g);
+  check("someone leaving the lobby is taken off the list", after.t === "lobby" && after.players.length === 5);
+  sendTo(h, { t: "go", map: "big" });
+  const starts = [await next(h)];
+  for (const g of [guests[0], guests[1], guests[2], guests[4]]) starts.push(await next(g));
+  check("the host starts: everyone gets their seat, the same seed and map, and the teams",
+    starts.every((m, i) => m.t === "start" && m.seat === i && m.seed === starts[0].seed && m.map === "big"
+      && m.players === 5 && m.teams.join() === "1,1,1,1,2"));
+  const late = await client();
+  sendTo(late, { t: "join", code: made.code });
+  check("no joining once it's started", (await next(late)).t === "error");
+  sendTo(guests[1], { t: "turn", tick: 9 });
+  const relayed = [await next(h), await next(guests[0]), await next(guests[2]), await next(guests[4])];
+  check("orders go to everyone else, with the sender's seat", relayed.every((m) => m.t === "turn" && m.tick === 9 && m.seat === 2));
+  guests[2].close();
+  const told = [await next(h), await next(guests[0]), await next(guests[1]), await next(guests[4])];
+  check("someone leaving mid-game: the rest are told which seat", told.every((m) => m.t === "left" && m.seat === 3));
+  for (const w of [h, extra, late, ...guests]) w.close();
   wss.close();
   server.close();
   console.log("FAILURES: " + failures);

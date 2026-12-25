@@ -36,11 +36,23 @@ const BACK_OFF := 1500.0
 
 
 func _ready() -> void:
+	fit_to_terrain()
 	projection = Camera3D.PROJECTION_ORTHOGONAL
 	keep_aspect = Camera3D.KEEP_HEIGHT
 	near = 1.0
 	far = 4000.0
 	_apply()
+
+
+## The area and furthest zoom follow the island's size (Big Island with
+## many players is about twice as wide as the others).
+func fit_to_terrain() -> void:
+	if terrain == null or not is_instance_valid(terrain) or not "map_size" in terrain:
+		return
+	var size: Vector2 = terrain.map_size
+	map_rect = Rect2(Vector2.ZERO, size)
+	max_units_per_pixel = 0.6 * maxf(1.0, size.x / 820.0)
+	far = maxf(4000.0, size.x * 3.0)
 
 
 ## Shows the whole map.

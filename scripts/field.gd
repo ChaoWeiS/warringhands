@@ -78,6 +78,9 @@ var METALS: Array = []
 ## Team 0's HQ and army start (offsets; team 1's are mirrored).
 var hq_offset := Vector2i(-200, -30)
 var army_offset := Vector2i(-150, -40)
+## How many times the map repeats round the centre: 2 = mirrored (the
+## classic maps), more for Big Island with more players (one copy each).
+var symmetry := 2
 
 
 var coastline: PackedVector2Array = PackedVector2Array()
@@ -145,7 +148,7 @@ func build() -> void:
 				var at: float = spec if spec is float or spec is int else spec.at
 				var span: float = HILLSIDE_SPAN if spec is float or spec is int else spec.get("span", HILLSIDE_SPAN)
 				for way in [at, at + 180.0]:
-					var turned: float = fposmod(way if i == 0 else way + 180.0, 360.0)
+					var turned: float = fposmod(way + i * 360.0 / symmetry, 360.0)
 					if not arcs.any(func(o): return absf(angle_difference(o[0], deg_to_rad(turned))) < 0.01):
 						arcs.append([deg_to_rad(turned), deg_to_rad(span) * 0.5])
 			var info: Dictionary = plateau_info[plateau_info.size() - 1]
@@ -159,27 +162,51 @@ func build() -> void:
 					"reach": reach + width + 2.0})
 	for forest in FORESTS:
 		var trees := _forest_trees(c + forest[0], forest[1], forest[2])
-		var mirrored: Array = []
-		for t in trees:
-			mirrored.append(2.0 * c - t)
-		forests.append({"center": c + forest[0], "radius": forest[1], "trees": trees})
-		forests.append({"center": c - forest[0], "radius": forest[1], "trees": mirrored})
-		for t in trees + mirrored:
-			_blocked_circles.append({"center": t, "radius": TREE_RADIUS + UNIT_CLEARANCE, "tree": true})
+		for k in symmetry:
+			var copy: Array = []
+			for t in trees:
+				copy.append(_turn_point(t, k))
+			forests.append({"center": _turn_point(c + forest[0], k), "radius": forest[1], "trees": copy})
+			for t in copy:
+				_blocked_circles.append({"center": t, "radius": TREE_RADIUS + UNIT_CLEARANCE, "tree": true})
 	for spot in STONES:
 		_blocked_circles.append({"center": c + spot, "radius": 13.0 + UNIT_CLEARANCE})
 	for spot in WOODS:
 		_blocked_circles.append({"center": c + spot, "radius": 16.0 + UNIT_CLEARANCE})
 	for spot in METALS:
 		_blocked_circles.append({"center": c + spot, "radius": 5.0 + UNIT_CLEARANCE})
+	_index_circles()
+
+
+## Blocked circles by square cells of CIRCLE_CELL, so is_walkable only looks
+## at the few near a point (the pathfinding asks for every spot on the map).
+const CIRCLE_CELL := 32.0
+var _circle_cells: Dictionary = {}
+
+
+func _index_circles() -> void:
+	_circle_cells.clear()
+	for circle in _blocked_circles:
+		var r: float = circle.radius
+		var lo: Vector2i = Vector2i(((circle.center - Vector2(r, r)) / CIRCLE_CELL).floor())
+		var hi: Vector2i = Vector2i(((circle.center + Vector2(r, r)) / CIRCLE_CELL).floor())
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				var key := Vector2i(x, y)
+				if not _circle_cells.has(key):
+					_circle_cells[key] = []
+				_circle_cells[key].append(circle)
 
 
 func _load_map() -> void:
 	var MatchSetup = load("res://scripts/match_setup.gd")
 	if map_id == "":
 		map_id = MatchSetup.map
-	var m: Dictionary = load("res://scripts/maps.gd").get_map(map_id)
+	var m: Dictionary = load("res://scripts/maps.gd").get_map(map_id, MatchSetup.players)
 	MatchSetup.built_map = map_id
+	MatchSetup.built_players = MatchSetup.players
+	symmetry = m.get("symmetry", 2)
+	map_size = Vector2.ONE * m.get("size", 820.0)
 	island_radius = m.radius
 	COAST_WAVES = m.coast
 	LAKES = m.lakes
@@ -196,11 +223,55 @@ func _load_map() -> void:
 
 func _with_twins(spots: Array) -> Array:
 	var out: Array = []
+	if symmetry != 2:
+		for p in spots:
+			for k in symmetry:
+				out.append(turn_offset(p, k))
+		return out
 	for p in spots:
 		if not out.has(p):
 			out.append(p)
 		if not out.has(-p) and not spots.has(-p):
 			out.append(-p)
+	return out
+
+
+## An offset from the centre turned k copies round (k of `symmetry`).
+## Half turns are exact (the classic mirrored maps).
+func turn_offset(p: Vector2, k: int) -> Vector2:
+	k = posmod(k, symmetry)
+	if k == 0:
+		return p
+	if k * 2 == symmetry:
+		return -p
+	return p.rotated(TAU * k / symmetry)
+
+
+## A map point turned k copies round the centre.
+func _turn_point(p: Vector2, k: int) -> Vector2:
+	if posmod(k, symmetry) == 0:
+		return p
+	var c := get_center()
+	if posmod(k, symmetry) * 2 == symmetry:
+		return 2.0 * c - p  # (as the classic maps always did)
+	return c + turn_offset(p - c, k)
+
+
+## Each player's HQ (offset from the centre): player k's is the first
+## player's turned k copies round. (More players than copies: shared out.)
+func hq_offsets(players: int) -> Array:
+	return _spots_for(hq_offset, players)
+
+
+func army_offsets(players: int) -> Array:
+	return _spots_for(army_offset, players)
+
+
+func _spots_for(first: Vector2i, players: int) -> Array:
+	var out: Array = []
+	for k in players:
+		var p: Vector2 = turn_offset(Vector2(first), k)
+		out.append(Vector2i(roundi(p.x), roundi(p.y)))
 	return out
 
 
@@ -385,7 +456,7 @@ func resource_spots() -> Array:
 func is_walkable(p: Vector2, cut_trees: Dictionary = {}) -> bool:
 	if not Geometry2D.is_point_in_polygon(p, _walk_coast):
 		return false
-	for circle in _blocked_circles:
+	for circle in _circle_cells.get(Vector2i((p / CIRCLE_CELL).floor()), []):
 		if p.distance_squared_to(circle.center) < circle.radius * circle.radius:
 			if circle.has("tree") and cut_trees.has(circle.center):
 				continue
@@ -440,10 +511,13 @@ func _mirrored_blob(offset: Vector2, rx: float, rz: float, rot: float) -> Array:
 		blob.append(c + offset + local.rotated(rot))
 	if offset == Vector2.ZERO:
 		return [blob]
-	var twin := PackedVector2Array()
-	for p in blob:
-		twin.append(2.0 * c - p)
-	return [blob, twin]
+	var copies: Array = [blob]
+	for k in range(1, symmetry):
+		var twin := PackedVector2Array()
+		for p in blob:
+			twin.append(_turn_point(p, k))
+		copies.append(twin)
+	return copies
 
 
 ## Tree positions in a forest, from a fixed seed (same on every device).

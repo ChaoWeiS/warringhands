@@ -31,6 +31,8 @@ signal unit_died(id: int)
 signal building_added(id: int)
 signal building_destroyed(id: int)
 signal game_over(winner: int)
+## A player is out (lost every HQ, surrendered or left); the game may go on.
+signal player_out(player: int)
 ## HP restored to a building this tick (all its repairers together).
 signal building_repaired(building_id: int, amount: int)
 ## A gatherer dropped its load at a building (for the tutorial).
@@ -42,6 +44,7 @@ signal hash_ready(at_tick: int, value: int)
 ## Online: the two games no longer match (should never happen).
 signal desynced(at_tick: int)
 
+const MatchSetup := preload("res://scripts/match_setup.gd")
 const NavGrid := preload("res://scripts/sim/nav_grid.gd")
 const AI := preload("res://scripts/sim/ai.gd")
 
@@ -183,8 +186,17 @@ var _tree_pos: Dictionary = {}  # node id -> map position (Vector2) of a tree
 ## Resources per team: [stone, wood, metal].
 var resources: Array = [[START_RESOURCES, START_RESOURCES, START_RESOURCES],
 		[START_RESOURCES, START_RESOURCES, START_RESOURCES]]
-## -1 while playing; then the winning team.
+## -1 while playing; then the winning side (see `sides`; with the usual two
+## players on two sides, that's also the winning player).
 var winner: int = -1
+## How many players. A unit's or building's "team" is its player (owner):
+## 0, 1, 2... Online rooms can have up to Maps.MAX_PLAYERS.
+var players: int = 2
+## The side each player is on (their team number in the room). Players on
+## the same side are allies: they don't fight, and win together.
+var sides: Array = [0, 1]
+## Players who are out (lost every HQ, surrendered or left): true.
+var out: Dictionary = {}
 
 var _by_id: Dictionary = {}  # units and buildings
 var _next_id: int = 1
@@ -212,6 +224,8 @@ func _ready() -> void:
 	if field == null and not field_path.is_empty():
 		field = get_node(field_path)
 	if units.is_empty():
+		setup_players(MatchSetup.players, MatchSetup.sides)
+	if units.is_empty():
 		_spawn_armies()
 	if buildings.is_empty() and field != null:
 		_spawn_bases()
@@ -237,6 +251,34 @@ func _process(delta: float) -> void:
 	# debt grew, and the game stayed laggy until something (like zooming in,
 	# which draws less) let it catch up. Now it just runs a little slower.
 	_accum = minf(_accum, TICK_TIME * MAX_TICK_DEBT)
+
+
+## Sets who's playing: `count` players, on `player_sides` (the side for
+## each; players on one side are allies). Before the armies are placed.
+func setup_players(count: int, player_sides: Array) -> void:
+	players = maxi(2, count)
+	sides = []
+	for p in players:
+		sides.append(int(player_sides[p]) if p < player_sides.size() else p)
+	resources = []
+	for p in players:
+		resources.append([START_RESOURCES, START_RESOURCES, START_RESOURCES])
+	out = {}
+
+
+## The side (team) a player is on.
+func side_of(player: int) -> int:
+	return sides[player] if player >= 0 and player < sides.size() else player
+
+
+## Are these two players enemies? (Not the same player, not allies.)
+func hostile(a: int, b: int) -> bool:
+	return side_of(a) != side_of(b)
+
+
+## Did this player's side win?
+func has_won(player: int) -> bool:
+	return winner >= 0 and side_of(player) == winner
 
 
 ## Starts lockstep play as `team` (0 or 1). From now on our orders are sent
@@ -267,6 +309,7 @@ func receive_turn(at_tick: int, seat: int, commands: Array) -> void:
 			copy.by = seat
 			stamped.append(copy)
 	_turn_slot(at_tick)[seat] = stamped
+	_last_seen[seat] = maxi(_last_seen.get(seat, -1), at_tick)
 
 
 ## The other player's fingerprint of the game at a tick.
@@ -285,7 +328,41 @@ func _online_ready() -> bool:
 		turn_ready.emit(_sent_until, mine)
 	if tick < net_delay:
 		return true
-	return _turns.has(tick) and _turns[tick].size() == 2
+	if not _turns.has(tick):
+		return false
+	var turn: Dictionary = _turns[tick]
+	for seat in players:
+		if not turn.has(seat) and not _gone_by(seat, tick):
+			return false
+	return true
+
+
+## Seat -> the last tick its orders came for, once that player has left (all
+## devices got the same orders from them before the server said so).
+var _left_after: Dictionary = {}
+
+
+## That player left: no orders from them after `last_tick`; from the next
+## tick on they're out (the same tick on every device).
+func seat_left(seat: int, last_tick: int) -> void:
+	if not _left_after.has(seat):
+		_left_after[seat] = last_tick
+
+
+## Last tick we got orders from this seat for (-1 = none yet).
+func last_turn_from(seat: int) -> int:
+	var last := -1
+	for t in _turns:
+		if _turns[t].has(seat):
+			last = maxi(last, t)
+	return maxi(last, _last_seen.get(seat, -1))
+
+
+var _last_seen: Dictionary = {}  # seat -> latest tick of orders received
+
+
+func _gone_by(seat: int, at_tick: int) -> bool:
+	return _left_after.has(seat) and at_tick > _left_after[seat]
 
 
 func _turn_slot(at_tick: int) -> Dictionary:
@@ -302,10 +379,16 @@ func _hash_slot(at_tick: int) -> Dictionary:
 
 func _compare_hashes(at_tick: int) -> void:
 	var slot: Dictionary = _hashes.get(at_tick, {})
-	if slot.size() == 2:
-		if slot[0] != slot[1]:
+	if not slot.has(local_team):
+		return
+	for seat in players:
+		if not slot.has(seat) and not _gone_by(seat, at_tick - 1):
+			return  # still waiting for theirs
+	for seat in slot:
+		if slot[seat] != slot[local_team]:
 			desynced.emit(at_tick)
-		_hashes.erase(at_tick)
+			break
+	_hashes.erase(at_tick)
 
 
 ## A fingerprint of everything that matters in the game.
@@ -625,12 +708,16 @@ func _step() -> void:
 		_apply(command)
 	_pending.erase(tick)
 	if online:
-		# Both players' orders, always seat 0's first.
+		# Everyone's orders, always seat 0's first.
 		var turn: Dictionary = _turns.get(tick, {})
-		for seat in [0, 1]:
+		for seat in players:
 			for command in turn.get(seat, []):
 				_apply(command)
 		_turns.erase(tick)
+		# Anyone who left is out from the tick after their last orders.
+		for seat in players:
+			if _gone_by(seat, tick) and not out.has(seat):
+				_knock_out(seat)
 	var ai_teams: Array = _ais.keys()
 	ai_teams.sort()
 	for team in ai_teams:
@@ -693,8 +780,7 @@ func _apply(command: Dictionary) -> void:
 			_apply_hold(command)
 		"surrender":
 			if winner < 0:
-				winner = 1 - int(command.team)
-				game_over.emit(winner)
+				_knock_out(int(command.team))
 		"move", "attack_move":
 			_apply_move(command)
 		"attack":
@@ -848,7 +934,7 @@ func _apply_attack(command: Dictionary) -> void:
 	var enemy: Dictionary = _by_id[command.target]
 	for id in ids:
 		var u: Dictionary = _by_id.get(id, {})
-		if u.is_empty() or u.team == enemy.team:
+		if u.is_empty() or not hostile(u.team, enemy.team):
 			continue
 		u.ordered = false
 		# Heading for the target, fighting on the way: if it dies first, they
@@ -962,9 +1048,7 @@ func _fight() -> void:
 		if u.hp <= 0:
 			dead.append(u)
 	for u in dead:
-		units.erase(u)
-		_by_id.erase(u.id)
-		unit_died.emit(u.id)
+		_remove_unit(u)
 	var fallen: Array = buildings.filter(func(b): return b.hp <= 0)
 	for b in fallen:
 		_remove_building(b)
@@ -977,7 +1061,7 @@ func _nearest_enemy(u: Dictionary, reach: int) -> Dictionary:
 	var best_d2: int = reach * reach + 1
 	if _sight_buckets.is_empty() or reach > SIGHT:
 		for other in units:
-			if other.team == u.team:
+			if not hostile(other.team, u.team):
 				continue
 			var d2: int = _dist2(u, other)
 			if d2 < best_d2:
@@ -990,7 +1074,7 @@ func _nearest_enemy(u: Dictionary, reach: int) -> Dictionary:
 		var cx: int = u.x / SIGHT
 		var cz: int = u.z / SIGHT
 		for team in _sight_buckets:
-			if team == u.team:
+			if not hostile(team, u.team):
 				continue
 			var cells: Dictionary = _sight_buckets[team]
 			for oy in range(-1, 2):
@@ -1005,7 +1089,7 @@ func _nearest_enemy(u: Dictionary, reach: int) -> Dictionary:
 	if not best.is_empty():
 		return best
 	for b in buildings:
-		if b.team == u.team:
+		if not hostile(b.team, u.team):
 			continue
 		var edge: int = maxi(0, _isqrt(_dist2(u, b)) - b.radius)
 		if edge * edge < best_d2:
@@ -1105,7 +1189,7 @@ func in_fight(team: int) -> bool:
 		if u.team == team and u.target != 0:
 			return true
 	for e in units:
-		if e.team == team:
+		if not hostile(e.team, team):
 			continue
 		for b in buildings:
 			if b.team == team and _dist2(e, b) <= (b.radius + FIGHT_NEAR) * (b.radius + FIGHT_NEAR):
@@ -1172,7 +1256,7 @@ func _construct_and_train() -> void:
 
 ## A newly trained unit steps out of its factory towards the island centre.
 func _spawn_from(b: Dictionary, kind: int) -> void:
-	var centre := Vector2i(410, 410) * SCALE
+	var centre := centre_point()
 	var dx: int = centre.x - b.x
 	var dz: int = centre.y - b.z
 	var d: int = maxi(1, _isqrt(dx * dx + dz * dz))
@@ -1303,6 +1387,12 @@ func _next_spot(u: Dictionary, res: int, skip: int) -> Dictionary:
 
 
 ## A spot ran out. A forest tree is cut down: its ground opens up.
+func _remove_unit(u: Dictionary) -> void:
+	units.erase(u)
+	_by_id.erase(u.id)
+	unit_died.emit(u.id)
+
+
 func _remove_node(node: Dictionary) -> void:
 	nodes.erase(node)
 	_nodes_by_id.erase(node.id)
@@ -1394,9 +1484,31 @@ func _remove_building(b: Dictionary) -> void:
 	if grid != null:
 		grid.set_blocked(b.x, b.z, b.radius, false)
 	building_destroyed.emit(b.id)
-	# Lose your last HQ (finished or not), lose the game.
-	if b.btype == "hq" and winner < 0 and hq_of(b.team).is_empty():
-		winner = 1 - b.team
+	# Lose your last HQ (finished or not), and you're out.
+	if b.btype == "hq" and winner < 0 and hq_of(b.team).is_empty() and not out.has(b.team):
+		_knock_out(b.team)
+
+
+## A player is out of the game (lost every HQ, surrendered or left): their
+## units and buildings go. When only one side has anyone left, it wins.
+func _knock_out(player: int) -> void:
+	if out.has(player) or winner >= 0:
+		return
+	out[player] = true
+	for u in units.duplicate():
+		if u.team == player:
+			_remove_unit(u)
+	for b in buildings.duplicate():
+		if b.team == player:
+			_remove_building(b)
+	var standing: Array = []
+	for p in players:
+		if not out.has(p) and not standing.has(side_of(p)):
+			standing.append(side_of(p))
+	if standing.size() <= 1:
+		winner = standing[0] if standing.size() == 1 else side_of(player)
+	player_out.emit(player)  # (winner already set if this ends it)
+	if winner >= 0:
 		game_over.emit(winner)
 
 
@@ -1419,11 +1531,11 @@ func _add_building(team: int, btype: String, at: Vector2i, finished: bool) -> Di
 
 ## HQs (mirrored) and the resource spots.
 func _spawn_bases() -> void:
-	var centre := Vector2i(410, 410) * SCALE
 	field.build()
-	var hq_at: Vector2i = field.hq_offset * SCALE
-	_add_building(0, "hq", centre + hq_at, true)
-	_add_building(1, "hq", centre - hq_at, true)
+	var centre := centre_point()
+	var hqs: Array = field.hq_offsets(players)
+	for p in players:
+		_add_building(p, "hq", centre + hqs[p] * SCALE, true)
 	for spot in field.resource_spots():
 		var tree: bool = spot.get("tree", false)
 		var n := {
@@ -1602,7 +1714,7 @@ func _push_apart(a: Dictionary, b: Dictionary, min_dist: int) -> void:
 	var walker: Dictionary = a if a.moving else b
 	var idle: Dictionary = b if a.moving else a
 	var sign: int = 1 if walker == a else -1  # direction walker -> idle
-	if walker.team != idle.team:
+	if hostile(walker.team, idle.team):
 		# Enemies don't make way: the walker is held back.
 		_nudge(walker, -sign * nx * overlap / 1000, -sign * nz * overlap / 1000)
 		return
@@ -1773,21 +1885,36 @@ static func _isqrt(n: int) -> int:
 
 # --- Setup -----------------------------------------------------------------------
 
-## Two armies on opposite sides of the island, mirrored for fairness.
+## An army for each player, placed the same way round the island (turned
+## for each) for fairness.
 func _spawn_armies() -> void:
-	var center := Vector2i(410, 410) * SCALE
-	var army: Vector2i = Vector2i(-150, -40)
+	var armies: Array = [Vector2i(-150, -40), Vector2i(150, 40)]
 	if field != null:
 		field.build()
-		army = field.army_offset
-	var bases := [center + army * SCALE, center - army * SCALE]
-	for team in 2:
-		var flip: int = 1 if team == 0 else -1
+		armies = field.army_offsets(players)
+	var center := centre_point()
+	for team in players:
+		var base: Vector2i = center + armies[team % armies.size()] * SCALE
 		for kind in 3:
 			for i in UNITS_PER_KIND:
 				var offset := Vector2i((i * 2 - (UNITS_PER_KIND - 1)) * 500, (kind - 1) * 1200)
-				var at: Vector2i = bases[team] + offset * flip
-				_add_unit(team, kind, at)
+				_add_unit(team, kind, base + _turn_offset(offset, team))
+
+
+## Turns a formation offset for player `team` (the map's copy they're on).
+func _turn_offset(offset: Vector2i, team: int) -> Vector2i:
+	if field == null:
+		return offset if team == 0 else -offset
+	var turned: Vector2 = field.turn_offset(Vector2(offset), team)
+	return Vector2i(roundi(turned.x), roundi(turned.y))
+
+
+## The island's centre (sim units).
+func centre_point() -> Vector2i:
+	if field != null:
+		var c: Vector2 = field.get_center()
+		return Vector2i(roundi(c.x), roundi(c.y)) * SCALE
+	return Vector2i(410, 410) * SCALE
 
 
 func _add_unit(team: int, kind: int, at: Vector2i) -> void:

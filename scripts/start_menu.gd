@@ -28,11 +28,17 @@ var _logo: TextureRect
 var _main: VBoxContainer       # the three big choices
 var _join: VBoxContainer       # number pad
 var _wait: VBoxContainer       # "your code is ..." / "joining ..."
+var _lobby: VBoxContainer      # the room: code, players and their teams, Start
+var _lobby_code: Label
+var _lobby_list: VBoxContainer
+var _lobby_note: Label
+var _lobby_start: Button
 var _setup: VBoxContainer      # map (and difficulty) before a game
 var _chapters: VBoxContainer   # the campaign's chapter list
 var _skip_campaign: Button
 var _setup_title: Label
 var _setup_go: Button
+var _setup_online_note: Label
 var _difficulty_row: HBoxContainer
 var _map_cards := {}           # map id -> Button
 var _difficulty_buttons := {}  # "easy"... -> Button
@@ -134,6 +140,7 @@ func _ready() -> void:
 	_wait.add_child(_wait_text)
 	_wait.add_child(_big_button("Cancel", Color(1, 1, 1, 0.9), _back))
 	column.add_child(_wait)
+	_build_lobby(column)
 
 	var gear := UI.settings_button(self, 24, func(): preview_sfx.call())
 	if OS.has_feature("android") or OS.has_feature("ios"):
@@ -327,9 +334,9 @@ func _big_button(text: String, color: Color, action: Callable) -> Button:
 
 
 func _show(part: Control) -> void:
-	for p in [_main, _join, _wait, _setup, _chapters]:
+	for p in [_main, _join, _wait, _setup, _chapters, _lobby]:
 		p.visible = p == part
-	_header.visible = part != _join and part != _setup and part != _chapters  # these need the room
+	_header.visible = part != _join and part != _setup and part != _chapters and part != _lobby  # these need the room
 	_status.text = ""
 	if part == _join:
 		_typed = ""
@@ -419,6 +426,9 @@ func _build_setup(column: VBoxContainer) -> void:
 		maps.add_child(card)
 		_map_cards[id] = card
 	_setup.add_child(maps)
+	_setup_online_note = UI.label("Up to %d players. With 3 or more, everyone plays on Big Island, built for that many." % Maps.MAX_PLAYERS, 22)
+	_setup_online_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_setup.add_child(_setup_online_note)
 	_difficulty_row = HBoxContainer.new()
 	_difficulty_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	_difficulty_row.add_theme_constant_override("separation", roundi(12 * s))
@@ -449,7 +459,7 @@ func _build_setup(column: VBoxContainer) -> void:
 ## A map choice: its name and a little picture of the island.
 func _map_card(id: String) -> Button:
 	var s: float = UI.ui_scale()
-	var m: Dictionary = Maps.MAPS[id]
+	var m: Dictionary = Maps.get_map(id)
 	var b := UI.button(Color(1, 1, 1, 0.9), Color("#fff3b0"), 26)
 	b.custom_minimum_size = Vector2(250, 330) * s
 	var box := VBoxContainer.new()
@@ -490,10 +500,10 @@ func _draw_map_preview(pic: Control, id: String) -> void:
 		var f: Node3D = Field.new()
 		f.map_id = id
 		f.build()
-		var hq: Vector2 = f.get_center() + Vector2(f.hq_offset)
+		var hqs: Array = f.hq_offsets(f.symmetry).map(func(o): return f.get_center() + Vector2(o))
 		_previews[id] = {"coast": f.coastline, "lakes": f.lakes, "plateaus": f.plateaus,
 				"forests": f.forests.map(func(x): return [x.center, x.radius]),
-				"hqs": [hq, 2.0 * f.get_center() - hq], "size": f.map_size.x}
+				"hqs": hqs, "size": f.map_size.x}
 		MatchSetup.built_map = was_built  # (only the scene's own field counts)
 		f.free()
 	var p: Dictionary = _previews[id]
@@ -515,11 +525,10 @@ func _draw_map_preview(pic: Control, id: String) -> void:
 		pic.draw_colored_polygon(scaled.call(poly), Color("#8ec8e3"))
 	for f in p.forests:
 		pic.draw_circle(f[0] * k, f[1] * k, Color("#9fd18a"))
-	var colors := [Color("#e8475f"), Color("#2f7fe0")]
-	for i in 2:
+	for i in p.hqs.size():
 		var c: Vector2 = p.hqs[i] * k
 		pic.draw_rect(Rect2(c - Vector2(7, 7), Vector2(14, 14)), Color("#5f5873"))
-		pic.draw_rect(Rect2(c - Vector2(5, 5), Vector2(10, 10)), colors[i])
+		pic.draw_rect(Rect2(c - Vector2(5, 5), Vector2(10, 10)), UI.player_color(i))
 
 
 func _open_setup(what: String) -> void:
@@ -527,6 +536,7 @@ func _open_setup(what: String) -> void:
 	_setup_title.text = "Play vs Computer" if what == "computer" else "Create Online Game"
 	_setup_go.text = "Start" if what == "computer" else "Create"
 	_difficulty_row.visible = what == "computer"
+	_setup_online_note.visible = what == "online"
 	MatchSetup.difficulty = Settings.get_choice("difficulty", "normal")
 	_show(_setup)
 	_pick_map(MatchSetup.map if MatchSetup.map in Maps.ORDER else "island")  # not the campaign's island
@@ -579,6 +589,9 @@ func _new_session() -> Node:
 		_wait_title.text = "Waking up the game server…"
 		_status.text = "This can take up to a minute the first time.")
 	_session.connected.connect(func(): _status.text = "")
+	_session.lobby_changed.connect(func():
+		if _session != null:
+			_show_lobby(_session))
 	_session.started.connect(func(seat):
 		var session: Node = _session
 		_session = null
@@ -595,9 +608,6 @@ func _create() -> void:
 	_show(_wait)
 	_wait_title.text = "Connecting…"
 	_wait_text.text = ""
-	session.created.connect(func(code):
-		_wait_title.text = "Your game code — tell your friend:"
-		_wait_text.text = code)
 	session.create_room()
 
 
@@ -624,3 +634,105 @@ func _refresh_code() -> void:
 	for i in CODE_LENGTH:
 		shown += (_typed[i] if i < _typed.length() else "_") + (" " if i < CODE_LENGTH - 1 else "")
 	_code_label.text = shown
+
+
+# --- The room (lobby): up to six players, each picks a team number --------------
+
+func _build_lobby(column: Control) -> void:
+	var s: float = UI.ui_scale()
+	_lobby = VBoxContainer.new()
+	_lobby.add_theme_constant_override("separation", roundi(12 * s))
+	var title := UI.label("Game code: tell your friends", 34)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lobby.add_child(title)
+	_lobby_code = UI.label("", 84)
+	_lobby_code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lobby.add_child(_lobby_code)
+	_lobby_list = VBoxContainer.new()
+	_lobby_list.add_theme_constant_override("separation", roundi(8 * s))
+	_lobby.add_child(_lobby_list)
+	_lobby_note = UI.label("", 22)
+	_lobby_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lobby_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lobby_note.custom_minimum_size.x = 760 * s
+	_lobby.add_child(_lobby_note)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", roundi(16 * s))
+	var leave := _big_button("Leave", Color(1, 1, 1, 0.9), _back)
+	leave.custom_minimum_size = Vector2(240, 90) * s
+	row.add_child(leave)
+	_lobby_start = _big_button("Start", Color("#d3ecbf"), func():
+		if _session != null:
+			_session.start_game())
+	_lobby_start.custom_minimum_size = Vector2(300, 90) * s
+	row.add_child(_lobby_start)
+	_lobby.add_child(row)
+	column.add_child(_lobby)
+
+
+## Can the host start? Two or more players, on two or more teams.
+static func lobby_can_start(players: Array) -> bool:
+	var teams := {}
+	for p in players:
+		teams[p.team] = true
+	return players.size() >= 2 and teams.size() >= 2
+
+
+## Shows (or refreshes) the room: a row per player in their colour, with
+## the team numbers to pick from on your own row.
+func _show_lobby(session: Node) -> void:
+	if not _lobby.visible:
+		_show(_lobby)
+	var s: float = UI.ui_scale()
+	_lobby_code.text = session.code
+	for c in _lobby_list.get_children():
+		c.queue_free()
+	var players: Array = session.lobby_players
+	for i in players.size():
+		var row := HBoxContainer.new()
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		row.add_theme_constant_override("separation", roundi(8 * s))
+		var swatch := ColorRect.new()
+		swatch.color = UI.player_color(i)
+		swatch.custom_minimum_size = Vector2(44, 44) * s
+		row.add_child(swatch)
+		var who: String = UI.PLAYER_NAMES[i]
+		if i == session.my_index:
+			who += " (you)"
+		if i == 0:
+			who += " · host"
+		var name := UI.label(who, 26)
+		name.custom_minimum_size.x = 250 * s
+		row.add_child(name)
+		var team_label := UI.label("Team", 22)
+		row.add_child(team_label)
+		for t in range(1, Maps.MAX_PLAYERS + 1):
+			var b := UI.button(Color(1, 1, 1, 0.9), Color("#e7e1f5"), 26)
+			b.text = str(t)
+			b.custom_minimum_size = Vector2(58, 58) * s
+			var mine: bool = i == session.my_index
+			if mine:
+				b.pressed.connect(func(): session.choose_team(t))
+			else:
+				b.mouse_filter = Control.MOUSE_FILTER_IGNORE  # only your own row can be changed
+				b.focus_mode = Control.FOCUS_NONE
+				if t != players[i].team:
+					b.modulate.a = 0.3
+			_highlight(b, t == players[i].team)
+			row.add_child(b)
+		_lobby_list.add_child(row)
+	var can: bool = lobby_can_start(players)
+	var map_name: String = Maps.get_map(MatchSetup.map if players.size() <= 2 else "big", players.size()).name
+	var note: String = "Same number = same team. Up to %d players." % Maps.MAX_PLAYERS
+	if session.is_host():
+		note += "\nMap: %s." % map_name if players.size() <= 2 else "\nMap: Big Island, for %d players." % players.size()
+		if players.size() < 2:
+			note += "\nWaiting for players to join…"
+		elif not can:
+			note += "\nPut someone on another team to start."
+	else:
+		note += "\nWaiting for the host to start…"
+	_lobby_note.text = note
+	_lobby_start.visible = session.is_host()
+	_lobby_start.disabled = not can

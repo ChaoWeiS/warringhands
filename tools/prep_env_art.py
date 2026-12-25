@@ -32,8 +32,8 @@ for name, height in SIZES.items():
     out.save(f'{DST}/{name}.png')
     print(name, out.size)
 
-# The red team's town hall: the same picture with every blue (flag,
-# banners, windows) turned red. Blue team uses hq.png as it is.
+# Town halls for each player colour: the same picture with every blue
+# (flag, banners, windows) turned to that colour. Blue uses hq.png as it is.
 im = Image.open(f'{DST}/hq.png').convert('RGBA')
 a = np.array(im).astype(float) / 255.0
 r, g, b = a[..., 0], a[..., 1], a[..., 2]
@@ -43,15 +43,27 @@ sat = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0)
 d = np.maximum(mx - mn, 1e-6)
 hue = np.where(mx == r, ((g - b) / d) % 6, np.where(mx == g, (b - r) / d + 2, (r - g) / d + 4)) / 6.0
 blue = (hue > 0.52) & (hue < 0.665) & (sat > 0.18)  # not the lavender roof
-# Same brightness and strength, rose-red hue (h = 0.97).
-v, s2 = mx, np.clip(sat * 1.15, 0, 1)
-f = 6 * 0.97 - 5
-out = a.copy()
-out[..., 0] = np.where(blue, v, r)
-out[..., 1] = np.where(blue, v * (1 - s2), g)
-out[..., 2] = np.where(blue, v * (1 - s2 * f), b)
-Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8), 'RGBA').save(f'{DST}/hq_red.png')
-print('hq_red', im.size)
+
+
+def recolour(h, name, strength=1.15, light=1.0):
+    """Same brightness and strength as the blue, hue h (0..1)."""
+    v, s2 = np.clip(mx * light, 0, 1), np.clip(sat * strength, 0, 1)
+    i = int(h * 6) % 6
+    f = h * 6 - int(h * 6)
+    p, q, t = v * (1 - s2), v * (1 - s2 * f), v * (1 - s2 * (1 - f))
+    rgb = [(v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q)][i]
+    out = a.copy()
+    for c in range(3):
+        out[..., c] = np.where(blue, rgb[c], a[..., c])
+    Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8), 'RGBA').save(f'{DST}/{name}.png')
+    print(name, im.size)
+
+
+recolour(0.97, 'hq_red')  # rose red
+recolour(0.37, 'hq_green', 1.1, 0.92)
+recolour(0.085, 'hq_orange', 1.9, 1.12)
+recolour(0.77, 'hq_purple', 1.05)
+recolour(0.48, 'hq_teal', 1.1, 0.95)
 
 # Round buttons: cropped to the button, 192 px. The cancel button's cold
 # grey frame and white middle are warmed up to match the other two (a lilac

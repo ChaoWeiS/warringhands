@@ -65,13 +65,20 @@ func _run() -> void:
 	var MatchSetup = load("res://scripts/match_setup.gd")
 	MatchSetup.map = "woods"  # the host picked Deep Woods
 	menu_a._create()
-	var shown: bool = await until(func(): return menu_a._wait_text.text.length() == 4)
-	var code: String = menu_a._wait_text.text
-	check("Create shows a 4-digit code (%s)" % code, shown and code.is_valid_int())
+	var shown: bool = await until(func(): return menu_a._lobby.visible and menu_a._lobby_code.text.length() == 4)
+	var code: String = menu_a._lobby_code.text
+	check("Create opens the room with a 4-digit code (%s)" % code, shown and code.is_valid_int())
+	check("...the host can't start alone", menu_a._lobby_start.visible and menu_a._lobby_start.disabled)
 	for digit in code:
 		menu_b._on_key(digit)
 	check("the number pad types it", menu_b._typed == code)
 	menu_b._on_key("Join")
+	var in_room: bool = await until(func(): return menu_b._lobby.visible and menu_a._session.lobby_players.size() == 2 and menu_b._session.lobby_players.size() == 2)
+	check("the friend joins the room: both see two players, on teams 1 and 2", in_room
+			and menu_a._session.lobby_players.map(func(p): return p.team) == [1, 2])
+	check("...only the host has Start, and it's ready", menu_a._lobby_start.visible and not menu_a._lobby_start.disabled
+			and not menu_b._lobby_start.visible)
+	menu_a._lobby_start.pressed.emit()
 	var both: bool = await until(func(): return got.has("a") and got.has("b"))
 	check("joining starts the game for both, as red (0) and blue (1)", both and got.a[1] == 0 and got.b[1] == 1)
 	if not both:

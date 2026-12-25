@@ -23,6 +23,17 @@ const BUILDING_NAMES := {"hq": "HQ", "quarry": "Quarry", "mill": "Paper Mill", "
 
 
 
+## Each player's colour (by player number) and its name. Strong and easy to
+## tell apart; red and blue are the classic two.
+const PLAYER_COLORS := [Color("#e8475f"), Color("#2f7fe0"), Color("#2fa84f"), Color("#f08a1c"),
+		Color("#9b59d0"), Color("#14ada5")]
+const PLAYER_NAMES := ["Red", "Blue", "Green", "Orange", "Purple", "Teal"]
+
+
+static func player_color(player: int) -> Color:
+	return PLAYER_COLORS[posmod(player, PLAYER_COLORS.size())]
+
+
 ## Playing with a mouse (and keyboard) rather than touch: decides which
 ## instructions the tutorial shows. Starts from whether there's a touch
 ## screen, then follows whatever was used last.

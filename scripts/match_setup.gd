@@ -14,6 +14,12 @@ const DIFFICULTIES := ["easy", "normal", "hard"]
 static var map := "island"
 ## The map the field in the scene was built with.
 static var built_map := ""
+## Players in the next match (online rooms can have up to Maps.MAX_PLAYERS)
+## and the side (team) each is on: players on one side are allies.
+static var players := 2
+static var sides: Array = [0, 1]
+## How many players the field in the scene was built for.
+static var built_players := 2
 ## "easy", "normal" or "hard" (vs Computer).
 static var difficulty := "normal"
 ## {} or {"mode": "computer" | "tutorial" | "online", "seat": int}.

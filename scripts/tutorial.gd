@@ -1095,7 +1095,7 @@ func _mill_repaired() -> bool:
 
 
 func _battle_won() -> bool:
-	return sim.winner == game.player_team
+	return sim.has_won(game.player_team)
 
 
 func _tuck_card() -> void:

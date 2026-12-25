@@ -96,7 +96,7 @@ func _counter_kind(sim: Node) -> int:
 		return (sim.tick / 2400) % 3
 	var counts := [0, 0, 0]
 	for u in sim.units:
-		if u.team != team:
+		if sim.hostile(u.team, team):
 			counts[u.kind] += 1
 	var most := 0
 	for k in 3:
@@ -170,7 +170,7 @@ func _build_factories(sim: Node, hq: Dictionary, favourite: int) -> void:
 ## First open spot in rings around the HQ, starting on the side facing the
 ## island centre.
 func _build_spot(sim: Node, hq: Dictionary, btype: String) -> Variant:
-	var centre := Vector2(410, 410)
+	var centre := Vector2(sim.centre_point()) / float(sim.SCALE)
 	var home := Vector2(hq.x, hq.z) / float(sim.SCALE)
 	var facing: float = (centre - home).angle()
 	for ring in [26.0, 36.0, 46.0]:
@@ -215,7 +215,7 @@ func _train(sim: Node, favourite: int) -> void:
 func _defend(sim: Node, mine: Array) -> bool:
 	var intruder: Dictionary = {}
 	for u in sim.units:
-		if u.team == team:
+		if not sim.hostile(u.team, team):
 			continue
 		for b in sim.buildings:
 			if b.team == team and sim._dist2(u, b) <= _defend_radius * _defend_radius:
@@ -244,12 +244,19 @@ func _attack(sim: Node, mine: Array) -> void:
 			army.append(u.id)
 	if army.size() < wave_size:
 		return
-	var goal: Dictionary = sim.hq_of(1 - team)
-	if goal.is_empty():
-		for b in sim.buildings:
-			if b.team != team:
-				goal = b
-				break
+	# The nearest enemy HQ (or else any enemy building).
+	var goal: Dictionary = {}
+	var home: Dictionary = sim.hq_of(team)
+	var best := -1
+	for b in sim.buildings:
+		if not sim.hostile(b.team, team):
+			continue
+		var d: int = 0 if home.is_empty() else sim._dist2(home, b)
+		if b.btype != "hq":
+			d += 1 << 40  # HQs first
+		if best < 0 or d < best:
+			best = d
+			goal = b
 	if goal.is_empty():
 		return
 	sim.command_attack_move(army, Vector3(goal.x / float(sim.SCALE), 0, goal.z / float(sim.SCALE)))
