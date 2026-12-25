@@ -75,7 +75,25 @@ async function wake() {
   console.log(`an order from A reached B in ${Date.now() - t0} ms`);
   a.close();
   b.close();
-  console.log("RELAY OK");
+  // Rooms with a lobby (up to six players, team numbers, the host starts).
+  const h = await open("host");
+  const lobby = next(h, "lobby", "host");
+  h.send(JSON.stringify({ t: "create", lobby: true }));
+  const room = await Promise.race([lobby, new Promise((r) => setTimeout(() => r(null), 5000))]);
+  if (!room) throw new Error("no lobby: the live server is still the old version (redeploy it on Render)");
+  const g = await open("guest");
+  const seen = next(h, "lobby", "host");
+  g.send(JSON.stringify({ t: "join", code: room.code }));
+  const two = await seen;
+  console.log(`lobby: ${two.players.length} players, teams ${two.players.map((p) => p.team).join(",")}`);
+  const goH = next(h, "start", "host");
+  const goG = next(g, "start", "guest");
+  h.send(JSON.stringify({ t: "go", map: "big" }));
+  const [s1, s2] = await Promise.all([goH, goG]);
+  console.log(`lobby start: seats ${s1.seat}/${s2.seat}, teams ${s1.teams.join(",")}, map ${s1.map}`);
+  h.close();
+  g.close();
+  console.log("RELAY OK (with lobbies)");
   process.exit(0);
 })().catch((e) => {
   console.log(`RELAY FAILED: ${e.message}`);
