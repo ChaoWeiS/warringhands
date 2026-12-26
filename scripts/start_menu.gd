@@ -36,6 +36,7 @@ var _lobby: VBoxContainer      # the room: code, players and their teams, Start
 var _lobby_code: Label
 var _lobby_qr: TextureRect
 var _qr_for := ""  # the code the QR picture is for
+var _from_link := false  # opened from a "scan to join" link
 var _lobby_list: VBoxContainer
 var _lobby_note: Label
 var _lobby_start: Button
@@ -186,8 +187,11 @@ func _ready() -> void:
 	_check_for_update()
 
 	# Something new since you last looked: show it once.
+	# (Not when opened from a "scan to join" link: straight to the room.)
 	if Settings.get_choice("seen_news", "") != Changelog.latest_id() and get_tree().get_script() == null:
-		show_news.call_deferred()
+		(func():
+			if not _from_link:
+				show_news()).call_deferred()
 
 	_status = UI.label("", 28)
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -785,11 +789,13 @@ func _join_from_link() -> void:
 	if not (code is String) or code.length() != CODE_LENGTH or not code.is_valid_int():
 		return
 	JavaScriptBridge.eval("history.replaceState(null, '', location.pathname)", true)
+	_from_link = true
 	join_code(code)
 
 
 ## Joins the room with this code (as if typed in and Join pressed).
 func join_code(code: String) -> void:
+	print("Joining room ", code)
 	_show(_join)
 	_typed = code
 	_refresh_code()
