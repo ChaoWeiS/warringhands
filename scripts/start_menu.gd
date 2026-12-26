@@ -21,6 +21,10 @@ const Campaign := preload("res://scripts/campaign.gd")
 const Settings := preload("res://scripts/settings.gd")
 const Field := preload("res://scripts/field.gd")
 const Changelog := preload("res://scripts/changelog.gd")
+const QrCode := preload("res://scripts/qr_code.gd")
+## Where the game lives on the web (for "scan to join" links when not
+## running in a browser; in one, the page's own address is used).
+const GAME_URL := "https://chaoweis.github.io/warringhands/"
 const DIFFICULTY_NAMES := {"easy": "Easy", "normal": "Normal", "hard": "Hard"}
 
 var _header: VBoxContainer     # the logo
@@ -30,6 +34,8 @@ var _join: VBoxContainer       # number pad
 var _wait: VBoxContainer       # "your code is ..." / "joining ..."
 var _lobby: VBoxContainer      # the room: code, players and their teams, Start
 var _lobby_code: Label
+var _lobby_qr: TextureRect
+var _qr_for := ""  # the code the QR picture is for
 var _lobby_list: VBoxContainer
 var _lobby_note: Label
 var _lobby_start: Button
@@ -141,6 +147,7 @@ func _ready() -> void:
 	_wait.add_child(_big_button("Cancel", Color(1, 1, 1, 0.9), _back))
 	column.add_child(_wait)
 	_build_lobby(column)
+	_join_from_link.call_deferred()
 
 	var gear := UI.settings_button(self, 24, func(): preview_sfx.call())
 	if OS.has_feature("android") or OS.has_feature("ios"):
@@ -642,12 +649,30 @@ func _build_lobby(column: Control) -> void:
 	var s: float = UI.ui_scale()
 	_lobby = VBoxContainer.new()
 	_lobby.add_theme_constant_override("separation", roundi(12 * s))
+	# The code to type, and beside it a QR code to scan (a link that opens
+	# the game and joins this room).
+	var top := HBoxContainer.new()
+	top.alignment = BoxContainer.ALIGNMENT_CENTER
+	top.add_theme_constant_override("separation", roundi(28 * s))
+	var code_box := VBoxContainer.new()
+	code_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	var title := UI.label("Game code: tell your friends", 34)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lobby.add_child(title)
+	code_box.add_child(title)
 	_lobby_code = UI.label("", 84)
 	_lobby_code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lobby.add_child(_lobby_code)
+	code_box.add_child(_lobby_code)
+	var or_scan := UI.label("…or scan to join →", 24)
+	or_scan.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	code_box.add_child(or_scan)
+	top.add_child(code_box)
+	_lobby_qr = TextureRect.new()
+	_lobby_qr.custom_minimum_size = Vector2(210, 210) * s
+	_lobby_qr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_lobby_qr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_lobby_qr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST  # crisp squares
+	top.add_child(_lobby_qr)
+	_lobby.add_child(top)
 	_lobby_list = VBoxContainer.new()
 	_lobby_list.add_theme_constant_override("separation", roundi(8 * s))
 	_lobby.add_child(_lobby_list)
@@ -686,6 +711,9 @@ func _show_lobby(session: Node) -> void:
 		_show(_lobby)
 	var s: float = UI.ui_scale()
 	_lobby_code.text = session.code
+	if _qr_for != session.code and session.code.length() == CODE_LENGTH:
+		_qr_for = session.code
+		_lobby_qr.texture = QrCode.texture(QrCode.encode(join_link(session.code)), 8)
 	for c in _lobby_list.get_children():
 		c.queue_free()
 	var players: Array = session.lobby_players
@@ -736,3 +764,33 @@ func _show_lobby(session: Node) -> void:
 	_lobby_note.text = note
 	_lobby_start.visible = session.is_host()
 	_lobby_start.disabled = not can
+
+
+## The link in the QR code: the game's page, with the room to join.
+static func join_link(code: String) -> String:
+	var base := GAME_URL
+	if OS.has_feature("web"):
+		var here = JavaScriptBridge.eval("location.origin + location.pathname", true)
+		if here is String and here.begins_with("http"):
+			base = here
+	return base + "?join=" + code
+
+
+## Opened from a "scan to join" link (…?join=1234): go straight into that
+## room. The code is taken off the address, so a reload doesn't join again.
+func _join_from_link() -> void:
+	if not OS.has_feature("web"):
+		return
+	var code = JavaScriptBridge.eval("new URLSearchParams(location.search).get('join') || ''", true)
+	if not (code is String) or code.length() != CODE_LENGTH or not code.is_valid_int():
+		return
+	JavaScriptBridge.eval("history.replaceState(null, '', location.pathname)", true)
+	join_code(code)
+
+
+## Joins the room with this code (as if typed in and Join pressed).
+func join_code(code: String) -> void:
+	_show(_join)
+	_typed = code
+	_refresh_code()
+	_on_key("Join")

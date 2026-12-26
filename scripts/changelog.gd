@@ -6,6 +6,14 @@ extends RefCounted
 
 const ENTRIES := [
 	{
+		"id": "2026-12-26-qr",
+		"date": "26 Dec 2026",
+		"title": "Scan to join",
+		"items": [
+			"An online room now shows a QR code next to its code. Friends scan it with their phone camera, and the game opens straight into the room. No typing needed.",
+		],
+	},
+	{
 		"id": "2026-12-25-rooms",
 		"date": "25 Dec 2026",
 		"title": "Rooms for up to 6 players",
